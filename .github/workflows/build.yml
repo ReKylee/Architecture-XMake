@@ -1,8 +1,7 @@
 name: Build and test
 
+# Opt-in verification only; normal development must not consume Actions minutes.
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:
