@@ -1,0 +1,71 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 / xclang
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PIXI_HOME: ${{ github.workspace }}/.ci/pixi
+      XMAKE_GLOBALDIR: ${{ github.workspace }}/.ci/xmake-data
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
+        with:
+          pixi-version: v0.86.0
+          run-install: false
+
+      - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a # v1
+        with:
+          xmake-version: '3.1.3'
+
+      - name: Install toolchain and Ninja
+        shell: pwsh
+        run: |
+          pixi global install --channel https://conda.clice.io --channel conda-forge --environment cpp --with xclang=23.1.7.1 clice=1.2.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pixi global install --channel conda-forge ninja
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:PIXI_HOME/bin" >> $env:GITHUB_PATH
+          "$env:PIXI_HOME/envs/cpp/opt/xclang/bin" >> $env:GITHUB_PATH
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: xmake-addons/xclang
+          ref: c7944aa996f6436a1556b4fe2d52842de4f95794 # v1.0.2
+          path: .ci/xclang-addon
+          persist-credentials: false
+
+      - name: Register xclang addon
+        working-directory: .ci
+        run: xmake addon --install ./xclang-addon
+
+      - name: Debug
+        shell: pwsh
+        run: |
+          xmake f -c -p mingw -a x86_64 --sdk="$env:PIXI_HOME/envs/cpp/opt/xclang" -m debug -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xmake -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path build/compile_commands.json)) { throw "Missing compilation database" }
+          xmake test
+
+      - name: Release
+        shell: pwsh
+        run: |
+          xmake f -m release -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xmake -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xmake test
