@@ -1,0 +1,6 @@
+target("Core")
+    set_kind("static")
+    add_files("Source/**.cpp")
+    add_headerfiles("Source/(Core/**.h)")
+    add_includedirs("Source", {public = true})
+    add_packages("libsdl3", {public = true})

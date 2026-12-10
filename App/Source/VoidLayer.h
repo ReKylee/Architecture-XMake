@@ -2,12 +2,9 @@
 
 #include "Core/Layer.h"
 
-class VoidLayer : public Core::Layer
+class VoidLayer final : public Core::Layer
 {
 public:
-	VoidLayer() {}
-	virtual ~VoidLayer() {}
-
-	virtual void OnUpdate(float ts) override;
-	virtual void OnRender() override;
+    bool OnEvent(Core::Application& application, const SDL_Event& event) override;
+    void OnRender(SDL_Renderer* renderer) override;
 };

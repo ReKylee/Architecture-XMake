@@ -1,155 +1,56 @@
 #include "OverlayLayer.h"
-
-#include "Core/Application.h"
-
-#include "Core/Renderer/Shader.h"
-
-#include <glm/glm.hpp>
-#include <glm/gtc/type_ptr.hpp>
-
 #include "AppLayer.h"
 #include "VoidLayer.h"
+#include "Core/Application.h"
 
-#include <print>
+namespace {
+    constexpr SDL_FRect Button{24.0f, 60.0f, 144.0f, 36.0f};
 
-OverlayLayer::OverlayLayer()
-{
-	std::println("Created new OverlayLayer!");
-
-	// Create shaders
-	m_Shader = Renderer::CreateGraphicsShader("Shaders/Transform.vert.glsl", "Shaders/Texture.frag.glsl");
-
-	// Create geometry
-	glCreateVertexArrays(1, &m_VertexArray);
-	glCreateBuffers(1, &m_VertexBuffer);
-	glCreateBuffers(1, &m_IndexBuffer);
-
-	struct Vertex
-	{
-		glm::vec2 Position;
-		glm::vec2 TexCoord;
-	};
-
-	Vertex vertices[] = {
-		{ {-0.5f, -0.5f }, { 0.0f, 0.0f } }, // Bottom-left
-		{ { 0.5f, -0.5f }, { 1.0f, 0.0f } }, // Bottom-right
-		{ { 0.5f,  0.5f }, { 1.0f, 1.0f } }, // Top-right
-		{ {-0.5f,  0.5f }, { 0.0f, 1.0f } }  // Top-left
-	};
-
-	glNamedBufferData(m_VertexBuffer, sizeof(vertices), vertices, GL_STATIC_DRAW);
-
-	uint32_t indices[] = { 0, 1, 2, 2, 3, 0 };
-	glNamedBufferData(m_IndexBuffer, sizeof(indices), indices, GL_STATIC_DRAW);
-
-	// Bind the VBO to VAO at binding index 0
-	glVertexArrayVertexBuffer(m_VertexArray, 0, m_VertexBuffer, 0, sizeof(Vertex));
-	glVertexArrayElementBuffer(m_VertexArray, m_IndexBuffer);
-
-	// Enable attributes
-	glEnableVertexArrayAttrib(m_VertexArray, 0); // position
-	glEnableVertexArrayAttrib(m_VertexArray, 1); // uv
-
-	// Format: location, size, type, normalized, relative offset
-	glVertexArrayAttribFormat(m_VertexArray, 0, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(Vertex, Position)));
-	glVertexArrayAttribFormat(m_VertexArray, 1, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(Vertex, TexCoord)));
-
-	// Link attribute locations to binding index 0
-	glVertexArrayAttribBinding(m_VertexArray, 0, 0);
-	glVertexArrayAttribBinding(m_VertexArray, 1, 0);
-
-	m_Texture = Renderer::LoadTexture("Textures/Button.png");
+    bool IsHovered(float x, float y)
+    {
+        const SDL_FPoint point{x, y};
+        return SDL_PointInRectFloat(&point, &Button);
+    }
 }
 
-OverlayLayer::~OverlayLayer()
+bool OverlayLayer::OnEvent(Core::Application& application, const SDL_Event& event)
 {
-	glDeleteVertexArrays(1, &m_VertexArray);
-	glDeleteBuffers(1, &m_VertexBuffer);
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)
+    {
+        application.Stop();
+        return true;
+    }
 
-	glDeleteProgram(m_Shader);
+    if (event.type == SDL_EVENT_MOUSE_MOTION)
+        m_Hovered = IsHovered(event.motion.x, event.motion.y);
+    else if (event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE)
+        m_Hovered = false;
+    else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
+    {
+        m_Hovered = IsHovered(event.button.x, event.button.y);
+        if (!m_Hovered)
+            return false;
 
-	glDeleteTextures(1, &m_Texture.Handle);
+        if (auto* layer = application.GetLayer<VoidLayer>())
+            application.TransitionTo<AppLayer>(*layer);
+        else if (auto* layer = application.GetLayer<AppLayer>())
+            application.TransitionTo<VoidLayer>(*layer);
+
+        return true;
+    }
+
+    return false;
 }
 
-void OverlayLayer::OnEvent(Core::Event& event)
+void OverlayLayer::OnRender(SDL_Renderer* renderer)
 {
-	Core::EventDispatcher dispatcher(event);
-	dispatcher.Dispatch<Core::MouseButtonPressedEvent>([this](Core::MouseButtonPressedEvent& e) { return OnMouseButtonPressed(e); });
-}
+    if (m_Hovered)
+        SDL_SetRenderDrawColor(renderer, 65, 88, 101, 255);
+    else
+        SDL_SetRenderDrawColor(renderer, 40, 55, 68, 255);
 
-void OverlayLayer::OnUpdate(float ts)
-{
-	m_IsHovered = IsButtonHovered();
-
-#if OLD
-	// Transition layer when button clicked
-	if (m_IsHovered && m_Pressed && glfwGetMouseButton(Core::Application::Get().GetWindow()->GetHandle(), GLFW_MOUSE_BUTTON_LEFT) == GLFW_RELEASE)
-	{
-		auto voidLayer = Core::Application::Get().GetLayer<VoidLayer>();
-		if (voidLayer)
-		{
-			voidLayer->TransitionTo<AppLayer>();
-		}
-		else
-		{
-			auto appLayer = Core::Application::Get().GetLayer<AppLayer>();
-			appLayer->TransitionTo<VoidLayer>();
-		}
-	}
-
-	m_Pressed = m_IsHovered && glfwGetMouseButton(Core::Application::Get().GetWindow()->GetHandle(), GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
-#endif
-}
-
-void OverlayLayer::OnRender()
-{
-	glUseProgram(m_Shader);
-
-	// Uniforms
-	glm::mat4 transform = glm::translate(glm::mat4(1.0f), glm::vec3(-0.8f, -0.75f, 0.0f)) * glm::scale(glm::mat4(1.0f), glm::vec3(0.2604f, 0.2222f, 1.0f));
-	glUniformMatrix4fv(0, 1, GL_FALSE, glm::value_ptr(transform));
-	glUniform1i(1, 0); // Texture
-	glUniform1i(2, (int)m_IsHovered);
-
-	glBindTextureUnit(0, m_Texture.Handle);
-
-	glm::vec2 framebufferSize = Core::Application::Get().GetFramebufferSize();
-	glViewport(0, 0, static_cast<GLsizei>(framebufferSize.x), static_cast<GLsizei>(framebufferSize.y));
-
-	// Render
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	glEnable(GL_BLEND);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	glBindVertexArray(m_VertexArray);
-	glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
-}
-
-bool OverlayLayer::IsButtonHovered() const
-{
-	glm::vec2 framebufferSize = Core::Application::Get().GetFramebufferSize();
-	glm::vec2 mousePos = Core::Application::Get().GetWindow()->GetMousePos();
-	glm::vec2 normalizedMousePos = (mousePos / framebufferSize) * 2.0f - 1.0f;
-	normalizedMousePos.y *= -1.0f;
-
-	return normalizedMousePos.x > (-0.8f - 0.2604 * 0.5f) && normalizedMousePos.x < (-0.8f + 0.2604f * 0.5f)
-		&& normalizedMousePos.y >(-0.75f - 0.2222f * 0.5f) && normalizedMousePos.y < (-0.75f + 0.2222f * 0.5f);
-}
-
-bool OverlayLayer::OnMouseButtonPressed(Core::MouseButtonPressedEvent& event)
-{
-	if (!IsButtonHovered())
-		return false;
-
-	auto voidLayer = Core::Application::Get().GetLayer<VoidLayer>();
-	if (voidLayer)
-	{
-		voidLayer->TransitionTo<AppLayer>();
-	}
-	else
-	{
-		auto appLayer = Core::Application::Get().GetLayer<AppLayer>();
-		//appLayer->TransitionTo<VoidLayer>();
-	}
-
-	return true;
+    SDL_RenderFillRect(renderer, &Button);
+    SDL_SetRenderDrawColor(renderer, 230, 236, 241, 255);
+    SDL_RenderDebugText(renderer, 24.0f, 24.0f, "Click to move | 1 / 2: switch layers | Esc: quit");
+    SDL_RenderDebugText(renderer, Button.x + 20.0f, Button.y + 14.0f, "Switch layer");
 }

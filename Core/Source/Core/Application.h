@@ -1,69 +1,100 @@
 #pragma once
 
 #include "Layer.h"
-#include "Window.h"
-#include "Event.h"
 
-#include <glm/glm.hpp>
-
-#include <string>
+#include <concepts>
+#include <cstddef>
 #include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
-#include <set>
-#include <functional>
 
 namespace Core {
 
-	struct ApplicationSpecification
-	{
-		std::string Name = "Application";
-		WindowSpecification WindowSpec;
-	};
+struct ApplicationSpecification
+{
+    std::string Name = "Architecture";
+    int Width = 960;
+    int Height = 540;
+    bool Resizable = true;
+    bool VSync = true;
+};
 
-	class Application
-	{
-	public:
-		Application(const ApplicationSpecification& specification = ApplicationSpecification());
-		~Application();
+class Application
+{
+public:
+    explicit Application(const ApplicationSpecification& specification = {});
+    ~Application() = default;
 
-		void Run();
-		void Stop();
+    Application(const Application&) = delete;
+    Application& operator=(const Application&) = delete;
+    Application(Application&&) = delete;
+    Application& operator=(Application&&) = delete;
 
-		void RaiseEvent(Event& event);
+    void Run();
+    void Stop() noexcept;
 
-		template<typename TLayer>
-		requires(std::is_base_of_v<Layer, TLayer>)
-		void PushLayer()
-		{
-			m_LayerStack.push_back(std::make_unique<TLayer>());
-		}
+    // Populate the stack before entering the main loop.
+    template<std::derived_from<Layer> T, typename... Args>
+    T& PushLayer(Args&&... args)
+    {
+        if (m_State != RunState::Idle)
+            throw std::logic_error("PushLayer must be called outside Run");
 
-		template<typename TLayer>
-		requires(std::is_base_of_v<Layer, TLayer>)
-		TLayer* GetLayer()
-		{
-			for (const auto& layer : m_LayerStack)
-			{
-				if (auto casted = dynamic_cast<TLayer*>(layer.get()))
-					return casted;
-			}
-			return nullptr;
-		}
+        auto layer = std::make_unique<T>(std::forward<Args>(args)...);
+        auto& result = *layer;
+        m_Layers.push_back(std::move(layer));
+        return result;
+    }
 
-		glm::vec2 GetFramebufferSize() const;
+    template<std::derived_from<Layer> T>
+    [[nodiscard]] T* GetLayer() const noexcept
+    {
+        for (const auto& layer : m_Layers)
+            if (auto* result = dynamic_cast<T*>(layer.get()))
+                return result;
 
-		std::shared_ptr<Window> GetWindow() const { return m_Window; }
+        return nullptr;
+    }
 
-		static Application& Get();
-		static float GetTime();
-	private:
-		ApplicationSpecification m_Specification;
-		std::shared_ptr<Window> m_Window;
-		bool m_Running = false;
+    // The old layer stays alive until the current dispatch/update phase ends.
+    template<std::derived_from<Layer> T, typename... Args>
+    void TransitionTo(Layer& from, Args&&... args)
+    {
+        if (m_State == RunState::Running)
+            QueueTransition(from, std::make_unique<T>(std::forward<Args>(args)...));
+    }
 
-		std::vector<std::unique_ptr<Layer>> m_LayerStack;
+    [[nodiscard]] SDL_Window* GetWindow() const noexcept { return m_Window.get(); }
+    [[nodiscard]] SDL_Renderer* GetRenderer() const noexcept { return m_Renderer.get(); }
 
-		friend class Layer;
-	};
+private:
+    struct Runtime
+    {
+        Runtime();
+        ~Runtime();
+    };
+
+    enum class RunState { Idle, Running, Stopping };
+
+    struct PendingTransition
+    {
+        std::size_t Index;
+        std::unique_ptr<Layer> Replacement;
+    };
+
+    void ProcessEvents();
+    void QueueTransition(Layer& from, std::unique_ptr<Layer> replacement);
+    void ApplyTransitions();
+
+    // Destruction order is intentional: layers, renderer, window, SDL.
+    Runtime m_Runtime;
+    std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> m_Window{nullptr, SDL_DestroyWindow};
+    std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> m_Renderer{nullptr, SDL_DestroyRenderer};
+    std::vector<std::unique_ptr<Layer>> m_Layers;
+    std::vector<PendingTransition> m_Transitions;
+    RunState m_State = RunState::Idle;
+};
 
 }

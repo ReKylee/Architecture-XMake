@@ -1,115 +1,160 @@
 #include "Application.h"
 
-#include "Renderer/GLUtils.h"
-
-#include <GLFW/glfw3.h>
-
-#include <glm/glm.hpp>
-
-#include <assert.h>
-#include <iostream>
-#include <ranges>
+#include <algorithm>
+#include <string>
 
 namespace Core {
 
-	static Application* s_Application = nullptr;
+namespace {
+    void CheckSDL(bool success, const char* operation)
+    {
+        if (!success)
+            throw std::runtime_error(std::string(operation) + ": " + SDL_GetError());
+    }
+}
 
-	static void GLFWErrorCallback(int error, const char* description)
-	{
-		std::cerr << "[GLFW Error]: " << description << std::endl;
-	}
+Application::Runtime::Runtime()
+{
+    CheckSDL(SDL_Init(SDL_INIT_VIDEO), "SDL_Init");
+}
 
-	Application::Application(const ApplicationSpecification& specification)
-		: m_Specification(specification)
-	{
-		s_Application = this;
+Application::Runtime::~Runtime()
+{
+    SDL_Quit();
+}
 
-		glfwSetErrorCallback(GLFWErrorCallback);
-		glfwInit();
+Application::Application(const ApplicationSpecification& specification)
+{
+    SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (specification.Resizable)
+        flags |= SDL_WINDOW_RESIZABLE;
 
-		// Set window title to app name if empty
-		if (m_Specification.WindowSpec.Title.empty())
-			m_Specification.WindowSpec.Title = m_Specification.Name;
+    m_Window.reset(SDL_CreateWindow(specification.Name.c_str(), specification.Width,
+                                    specification.Height, flags));
+    CheckSDL(m_Window != nullptr, "SDL_CreateWindow");
 
-		m_Specification.WindowSpec.EventCallback = [this](Event& event) { RaiseEvent(event); };
+    m_Renderer.reset(SDL_CreateRenderer(m_Window.get(), nullptr));
+    CheckSDL(m_Renderer != nullptr, "SDL_CreateRenderer");
 
-		m_Window = std::make_shared<Window>(m_Specification.WindowSpec);
-		m_Window->Create();
+    // Keep input and rendering in the same logical space, even on high-DPI displays.
+    CheckSDL(SDL_SetRenderLogicalPresentation(m_Renderer.get(), specification.Width,
+                                             specification.Height,
+                                             SDL_LOGICAL_PRESENTATION_LETTERBOX),
+             "SDL_SetRenderLogicalPresentation");
 
-		Renderer::Utils::InitOpenGLDebugMessageCallback();
-	}
+    if (specification.VSync && !SDL_SetRenderVSync(m_Renderer.get(), 1))
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "VSync unavailable: %s", SDL_GetError());
+}
 
-	Application::~Application()
-	{
-		m_Window->Destroy();
+void Application::Run()
+{
+    if (m_State != RunState::Idle)
+        throw std::logic_error("Application::Run is already active");
 
-		glfwTerminate();
+    m_State = RunState::Running;
+    auto lastTime = SDL_GetTicksNS();
 
-		s_Application = nullptr;
-	}
+    try
+    {
+        while (m_State == RunState::Running)
+        {
+            ProcessEvents();
+            if (m_State != RunState::Running)
+                break;
 
-	void Application::Run()
-	{
-		m_Running = true;
+            const auto now = SDL_GetTicksNS();
+            const auto timestep = static_cast<float>(
+                std::min(static_cast<double>(now - lastTime) * 1e-9, 0.1));
+            lastTime = now;
 
-		float lastTime = GetTime();
+            for (const auto& layer : m_Layers)
+            {
+                layer->OnUpdate(*this, timestep);
+                if (m_State != RunState::Running)
+                    break;
+            }
 
-		// Main Application loop
-		while (m_Running)
-		{
-			glfwPollEvents();
+            ApplyTransitions();
+            if (m_State != RunState::Running)
+                break;
 
-			if (m_Window->ShouldClose())
-			{
-				Stop();
-				break;
-			}
+            auto* renderer = m_Renderer.get();
+            CheckSDL(SDL_SetRenderDrawColor(renderer, 20, 27, 35, 255), "SDL_SetRenderDrawColor");
+            CheckSDL(SDL_RenderClear(renderer), "SDL_RenderClear");
 
-			float currentTime = GetTime();
-			float timestep = glm::clamp(currentTime - lastTime, 0.001f, 0.1f);
-			lastTime = currentTime;
+            for (const auto& layer : m_Layers)
+                layer->OnRender(renderer);
 
-			// Main layer update here
-			for (const std::unique_ptr<Layer>& layer : m_LayerStack)
-				layer->OnUpdate(timestep);
+            ApplyTransitions();
+            CheckSDL(SDL_RenderPresent(renderer), "SDL_RenderPresent");
+        }
+    }
+    catch (...)
+    {
+        m_Transitions.clear();
+        m_State = RunState::Idle;
+        throw;
+    }
 
-			// NOTE: rendering can be done elsewhere (eg. render thread)
-			for (const std::unique_ptr<Layer>& layer : m_LayerStack)
-				layer->OnRender();
+    m_Transitions.clear();
+    m_State = RunState::Idle;
+}
 
-			m_Window->Update();
-		}
-	}
+void Application::Stop() noexcept
+{
+    if (m_State == RunState::Running)
+        m_State = RunState::Stopping;
+}
 
-	void Application::Stop()
-	{
-		m_Running = false;
-	}
+void Application::ProcessEvents()
+{
+    SDL_Event event;
+    while (m_State == RunState::Running && SDL_PollEvent(&event))
+    {
+        // SDL converts mouse/touch/pen coordinates and leaves other event types unchanged.
+        if (!SDL_ConvertEventToRenderCoordinates(m_Renderer.get(), &event))
+        {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Event conversion failed: %s", SDL_GetError());
+            continue;
+        }
 
-	void Application::RaiseEvent(Event& event)
-	{
-		for (auto& layer : std::views::reverse(m_LayerStack))
-		{
-			layer->OnEvent(event);
-			if (event.Handled)
-				break;
-		}
-	}
+        for (auto layer = m_Layers.rbegin(); layer != m_Layers.rend(); ++layer)
+        {
+            if ((*layer)->OnEvent(*this, event) || m_State != RunState::Running)
+                break;
+        }
 
-	glm::vec2 Application::GetFramebufferSize() const
-	{
-		return m_Window->GetFramebufferSize();
-	}
+        ApplyTransitions();
 
-	Application& Application::Get()
-	{
-		assert(s_Application);
-		return *s_Application;
-	}
+        if (event.type == SDL_EVENT_QUIT ||
+            (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
+             event.window.windowID == SDL_GetWindowID(m_Window.get())))
+            Stop();
+    }
+}
 
-	float Application::GetTime()
-	{
-		return (float)glfwGetTime();
-	}
+void Application::QueueTransition(Layer& from, std::unique_ptr<Layer> replacement)
+{
+    const auto layer = std::ranges::find_if(m_Layers,
+        [&from](const auto& entry) { return entry.get() == &from; });
+
+    if (layer == m_Layers.end())
+        throw std::logic_error("Transition source is not on the layer stack");
+
+    const auto index = static_cast<std::size_t>(layer - m_Layers.begin());
+    const auto pending = std::ranges::find(m_Transitions, index, &PendingTransition::Index);
+    if (pending != m_Transitions.end())
+        pending->Replacement = std::move(replacement);
+    else
+        m_Transitions.push_back({index, std::move(replacement)});
+}
+
+void Application::ApplyTransitions()
+{
+    for (auto& transition : m_Transitions)
+        m_Layers[transition.Index] = std::move(transition.Replacement);
+
+    m_Transitions.clear();
+}
 
 }

@@ -1,17 +1,23 @@
 #include "Core/Application.h"
-
 #include "AppLayer.h"
 #include "OverlayLayer.h"
 
-int main()
-{
-	Core::ApplicationSpecification appSpec;
-	appSpec.Name = "Architecture";
-	appSpec.WindowSpec.Width = 1920;
-	appSpec.WindowSpec.Height = 1080;
+#include <SDL3/SDL_main.h>
+#include <exception>
 
-	Core::Application application(appSpec);
-	application.PushLayer<AppLayer>();
-	application.PushLayer<OverlayLayer>();
-	application.Run();
+int main(int, char**)
+{
+    try
+    {
+        Core::Application application({.Name = "Architecture | SDL3"});
+        application.PushLayer<AppLayer>();
+        application.PushLayer<OverlayLayer>();
+        application.Run();
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", error.what());
+        return 1;
+    }
 }

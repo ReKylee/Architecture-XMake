@@ -1,0 +1,6 @@
+target("CoreTests")
+    set_kind("binary")
+    set_default(false)
+    add_files("Source/**.cpp")
+    add_deps("Core")
+    add_tests("headless")

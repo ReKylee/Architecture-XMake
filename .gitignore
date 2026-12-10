@@ -1,13 +1,13 @@
-# CMake directory
+# Xmake and language-server outputs
+.xmake/
 build/
+compile_commands.json
+.clice/
+.ci/
 
-# Visual Studio files and folder
+# IDE-local files
 .vs/
-**.sln
-**.vcxproj
-**.vcxproj.filters
-**.vcxproj.user
-**.csproj
-**.nsight-gfxproj
-**.DotSettings
-**.user
+*.sln
+*.vcxproj*
+*.user
+*.DotSettings
